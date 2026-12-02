@@ -1,0 +1,13 @@
+/.build/
+/dist/
+/.venv/
+__pycache__/
+*.pyc
+*.log
+*.exe
+*.zip
+config.json
+dns-baseline.json
+launcher-settings.json
+status.json
+probe-drops.txt
