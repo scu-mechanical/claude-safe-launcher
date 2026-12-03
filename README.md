@@ -4,7 +4,7 @@
 
 ## 下载与首次设置
 
-1. 在 GitHub 的 **Releases** 下载 `ClaudeSafeLauncher-Windows-x64-v0.1.0-preview.zip`，完整解压到自己的文件夹。
+1. 在 GitHub 的 [Releases](https://github.com/scu-mechanical/claude-safe-launcher/releases) 下载当前发布的 Windows x64 ZIP，完整解压到自己的文件夹。
 2. 双击 **ClaudeSafeLauncher.exe**。首次打开进入设置。输入从服务商确认的固定公网 IPv4 和本地 HTTP 代理端口，默认端口为 `10808`。
 3. 点 **自动查找**，或选中正在运行的 v2rayN 中的 `binConfigs/config.json`。点 **验证并登记**。验证通过才会保存。
 4. 保存工作并从托盘退出 Claude。点 **安装 / 修复**，同意 Windows 管理员提示，以安装应用出站保护。
@@ -21,6 +21,8 @@
 ## 日常使用
 
 安检通过后默认等待手动启动。也可以设置可取消的倒计时。DNS、IPv6 和 STUN 默认勾选。固定出口、代理文件摘要和应用隔离始终核对。悬浮窗显示最近实测的 IP、检查时间和告警状态，退出图形窗口后守护进程继续监控已启动的会话。
+
+Claude Desktop 和内置 Code 引擎均已退出时，守护进程停止检查并关闭本次会话的后台辅助进程。托盘中的桌面版或仍在运行的 Code 引擎会继续受到监控。
 
 代理节点、Xray 文件或核心变更后，请先核对线路，并在设置里重新验证和登记。如果本地端口或 Claude 程序路径也变了，再点 **安装 / 修复** 更新出站规则。要撤销本工具的出站规则和任务，请先从托盘退出 Claude，再点 **撤销保护**。Claude Code 设置中已写入的代理字段仍保留。
 

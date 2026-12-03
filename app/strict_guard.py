@@ -309,6 +309,8 @@ resume = native("ResumeThread",w.DWORD,w.HANDLE)
 query_job = native("QueryInformationJobObject",w.BOOL,w.HANDLE,c.c_int,w.LPVOID,w.DWORD,w.LPVOID)
 open_process = native("OpenProcess",w.HANDLE,w.DWORD,w.BOOL,w.DWORD)
 in_job = native("IsProcessInJob",w.BOOL,w.HANDLE,w.HANDLE,c.POINTER(w.BOOL))
+image_path = native("QueryFullProcessImageNameW", w.BOOL, w.HANDLE, w.DWORD,
+                    w.LPWSTR, c.POINTER(w.DWORD))
 
 
 class ProcessTree:
@@ -340,12 +342,45 @@ class ProcessTree:
             _winapi.CloseHandle(hp)
         self.pid = pid
 
-    def alive(self):
-        # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION: four LARGE_INTEGERs, four DWORDs.
-        counters = (w.DWORD*12)()
-        if not query_job(self.job,1,c.byref(counters),c.sizeof(counters),None):
-            raise c.WinError(c.get_last_error())
-        return bool(counters[10])
+    def process_ids(self):
+        capacity = 32
+        while True:
+            # Two DWORD counts followed by a pointer-sized PID array.
+            buffer = c.create_string_buffer(8 + capacity * c.sizeof(c.c_size_t))
+            counts = (w.DWORD * 2).from_buffer(buffer)
+            ok = query_job(self.job, 3, buffer, c.sizeof(buffer), None)
+            error = c.get_last_error()
+            if ok and counts[0] == counts[1]:
+                pids = (c.c_size_t * counts[1]).from_buffer(buffer, 8)
+                return tuple(pids)
+            if not ok and error not in (122, 234):
+                raise c.WinError(error)
+            capacity = max(capacity * 2, counts[0])
+
+    def has_claude(self, paths):
+        """Keep monitoring while the launched desktop or a Claude engine in its job is running."""
+        tracked = {os.path.normcase(os.fspath(path)) for path in paths}
+        for pid in self.process_ids():
+            proc = open_process(0x101000, False, pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+            if not proc:
+                if c.get_last_error() == 87:  # Process disappeared after the job snapshot.
+                    continue
+                return True  # An unreadable process is inconclusive.
+            try:
+                if _winapi.WaitForSingleObject(proc, 0) == _winapi.WAIT_OBJECT_0:
+                    continue
+                if pid == self.pid:
+                    return True
+                image = c.create_unicode_buffer(32768)
+                length = w.DWORD(len(image))
+                if not image_path(proc, 0, image, c.byref(length)):
+                    return True
+                name = os.path.normcase(image.value)
+                if name in tracked or os.path.basename(name) in ("claude.exe", "claude-code.exe"):
+                    return True
+            finally:
+                _winapi.CloseHandle(proc)
+        return False
 
     def close(self):
         _winapi.CloseHandle(self.job)
@@ -427,12 +462,16 @@ async def monitor(g, cfg, paths, tree, log, stun_targets, *, ipv6=True):
     async def watch(kind, interval, check):
         while True:
             await asyncio.sleep(interval)
+            if not tree.has_claude(paths):
+                return
             try:
                 await check()
             except (Leak, IsolationChanged):
                 raise
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 if kind not in warned:
+                    if not tree.has_claude(paths):
+                        return
                     log("WARN",str(exc))
                     notice(str(exc))
                     warned.add(kind)
@@ -470,7 +509,7 @@ async def monitor(g, cfg, paths, tree, log, stun_targets, *, ipv6=True):
                 if str(observed)!=cfg["expected_ipv4"]:
                     raise Leak(f"代理探测实测另一出口 {observed}")
     async def exited():
-        while tree.alive():
+        while tree.has_claude(paths):
             await asyncio.sleep(0.4)
     checks = [("IP",20,check_ip),("规则",20,check_rules)]
     if stun_targets:
@@ -604,6 +643,7 @@ async def launch(g,cfg,exe,paths, *, confirm, skipped=()):
                 if stage=="WARN":
                     status("unconfirmed",tree.pid,cfg,message)
             await monitor(g,cfg,paths,tree,log,stun_targets,ipv6="ipv6" not in skipped)
+            log("停止", "Claude 会话已结束，出口监控已停止。")
         finally:
             tree.close()
             status("stopped",getattr(tree,"pid",None),cfg,"监控会话结束")
