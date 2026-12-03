@@ -74,7 +74,7 @@ foreach ($pattern in @('pyinstaller-*.dist-info','pyinstaller_hooks_contrib-*.di
     if (!$licenses) { throw "No license files found in $($info.Name)." }
     foreach ($item in $licenses) { Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $notices ($info.Name + '-' + $item.Name)) -Force }
 }
-$zip = Join-Path $OutputDirectory 'ClaudeSafeLauncher-Windows-x64-v0.1.1-preview.zip'
+$zip = Join-Path $OutputDirectory 'ClaudeSafeLauncher-Windows-x64-v0.1.2-preview.zip'
 Compress-Archive -LiteralPath $package -DestinationPath $zip -Force
 $checksum = Get-FileHash -LiteralPath $zip -Algorithm SHA256
 '{0}  {1}' -f $checksum.Hash.ToLowerInvariant(),(Split-Path -Leaf $zip) |

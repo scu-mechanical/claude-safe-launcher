@@ -63,7 +63,7 @@ class Result(Enum):
     MATCH = "固定 IPv4 完全匹配"
     WRONG = "出口 IPv4 与订单地址不一致"
     UNKNOWN = "无法通过指定代理确认出口"
-    CONFIG = "代理配置发生变化或无法读取，需要重新核对"
+    CONFIG = "代理配置已变化或无法读取。请在「设置」核对 Xray 配置，再点「验证并登记」。固定 IPv4 未变时可沿用原值。"
 
 
 def query_ipv4(cfg, proxy_port, url, timeout=PROBE_TIMEOUT):
@@ -201,7 +201,8 @@ async def serve(cfg, exe, check_only, hold=None, engines=(), *, confirm=None, sk
                                         confirm=confirm or sys.stdin.readline, skipped=skipped)
     ok, reason = await asyncio.to_thread(check_exit, cfg, cfg["upstream_port"])
     if not ok:
-        report("FAIL:IPv4", reason)
+        stage = "FAIL:配置" if reason == Result.CONFIG.value else "FAIL:IPv4"
+        report(stage, reason)
         return 1
     report("IPv4", f"实测出口 {cfg['expected_ipv4']}，与固定 IPv4 匹配")
     gate = Gateway(cfg["upstream_port"])

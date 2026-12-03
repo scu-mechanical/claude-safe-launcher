@@ -576,7 +576,8 @@ async def run_preflight(g, cfg, paths, skipped):
     g.report("规则", "已核验持久 IPv4 / IPv6 出站规则")
     ok, reason = await asyncio.to_thread(g.check_exit, cfg, port)
     if not ok:
-        g.report("FAIL:IPv4", reason)
+        stage = "FAIL:配置" if reason == g.Result.CONFIG.value else "FAIL:IPv4"
+        g.report(stage, reason)
         return None
     g.report("IPv4", "实测固定出口 " + cfg["expected_ipv4"])
     ipv6 = "ipv6" not in skipped

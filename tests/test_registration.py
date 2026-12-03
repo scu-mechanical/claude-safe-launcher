@@ -1,14 +1,17 @@
+import asyncio
 from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 
 import change_ip
 import guard
 import preflight
+import start_window
+import strict_guard
 
 
 class RegistrationTests(unittest.TestCase):
@@ -51,6 +54,44 @@ class RegistrationTests(unittest.TestCase):
         asset.write_bytes(b"different content")
         with self.assertRaises(preflight.CheckFailed):
             preflight.check_baseline(baseline)
+
+    def test_same_ipv4_can_revalidate_a_changed_chain(self):
+        with patch.object(guard, "serve", new=AsyncMock(return_value=0)):
+            change_ip.register("1.1.1.1", 10808, self.profile)
+        previous = guard.settings()
+        self.profile.write_text(
+            '{"outbounds":[{"protocol":"http","settings":{},"proxySettings":{"tag":"new-front"}}]}',
+            encoding="utf-8",
+        )
+        self.assertFalse(guard.config_matches(previous))
+        with patch.object(guard, "serve", new=AsyncMock(return_value=0)) as verify:
+            change_ip.register("1.1.1.1", 10808, self.profile)
+        current = guard.settings()
+        self.assertEqual((current["expected_ipv4"], current["upstream_port"]), ("1.1.1.1", 10808))
+        self.assertNotEqual(current["xray_sha256"], previous["xray_sha256"])
+        verify.assert_awaited_once_with(current, None, True)
+        preflight.check_baseline(current)
+
+
+class FailureMessageTests(unittest.TestCase):
+    def test_config_change_is_reported_separately_from_wrong_ip(self):
+        cfg = {"upstream_port": 10808}
+        for reason, stage in ((guard.Result.CONFIG.value, "FAIL:配置"),
+                              (guard.Result.WRONG.value, "FAIL:IPv4")):
+            with (self.subTest(stage=stage),
+                  patch.object(strict_guard, "verify_policy"),
+                  patch.object(guard, "check_exit", return_value=(False, reason)),
+                  patch.object(guard, "report") as report):
+                self.assertIsNone(asyncio.run(strict_guard.run_preflight(guard, cfg, [], ())))
+                report.assert_called_with(stage, reason)
+
+    def test_worker_exit_keeps_the_specific_configuration_message(self):
+        window = Mock(phase="checking", view="launch", labels={}, pending_check=False)
+        start_window.Window.apply(window, "FAIL:配置", guard.Result.CONFIG.value)
+        start_window.Window.apply(window, "END", "检查进程退出，代码 1。")
+        window.detail.configure.assert_called_once_with(
+            text=guard.Result.CONFIG.value, foreground=start_window.BAD,
+        )
 
 
 if __name__ == "__main__":

@@ -643,9 +643,10 @@ class Window:
         if stage == "END":
             cancelling = self.phase == "cancelling"
             was_running = self.phase == "monitoring"
+            showed_failure = self.phase == "failed"
             self.inspection = None
             self.phase = "idle"
-            if not cancelling and not was_running and message and self.view == "launch":
+            if not (cancelling or was_running or showed_failure) and message and self.view == "launch":
                 self.detail.configure(text=message, foreground=BAD)
             if was_running and self.view == "launch":
                 self.detail.configure(text="Claude 会话已结束。", foreground=MUTED)
