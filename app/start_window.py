@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -14,26 +15,22 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import _winapi
 import preflight
-from runtime import ASSETS, STATE, tool
+from runtime import MAINTENANCE, PACKAGED, PROGRAM, STATE, tool
 
 HERE = STATE
 TITLE = "Claude 安全启动"
 LOG = HERE / "启动检查.log"
 PREFS = HERE / "launcher-settings.json"
 STATUS = HERE / "status.json"
-SYSTEM = Path(os.environ["SystemRoot"]) / "System32"
-POWERSHELL = SYSTEM / "WindowsPowerShell/v1.0/powershell.exe"
 INSTALLED = Path(os.environ["ProgramFiles"]) / "ClaudeSafeLauncher"
 FLAGS = subprocess.CREATE_NO_WINDOW
-PS = [str(POWERSHELL), "-NoProfile", "-NonInteractive"]
 DEFAULTS = {"auto": False, "countdown": 5, "dns": True, "ipv6": True, "stun": True, "floating": False}
 ROWS = (("规则", "防火墙隔离", None), ("IPv4", "固定 IPv4", None),
         ("DNS", "DNS 解析", "dns"), ("IPv6", "公网 IPv6", "ipv6"), ("STUN", "WebRTC / STUN", "stun"))
 BG, CARD, TEXT, MUTED, ACCENT = "#f1f4fa", "#ffffff", "#152444", "#4d5d77", "#2554bd"
 GOOD, WARN, BAD = "#157053", "#856013", "#a1322c"
-ERRORS = {"normal Windows session": "请用普通权限打开启动器。",
-          "package missing": "没有找到 Claude 桌面版。",
-          "engine missing": "没有找到本地 Code 引擎。"}
+ERRORS = {"package missing": "没有找到 Claude 桌面版。",
+          "engine missing": "没有找到本地 Code 引擎。请先使用一次桌面版的 Code。"}
 
 def load_preferences():
     if not PREFS.exists():
@@ -101,44 +98,72 @@ def run_command(args, *, env=None):
                           stderr=subprocess.STDOUT, env=env, creationflags=FLAGS)
 
 
-def elevated(script):
-    code = """try {
-      if (Get-Process -Name claude,claude-code -ErrorAction SilentlyContinue) { exit 20 }
-      $effectivePolicy = Get-ExecutionPolicy
-      if ($effectivePolicy -eq 'Restricted') { exit 21 }
-      $argsText = '-NoProfile -NonInteractive'
-      if ($effectivePolicy -eq 'RemoteSigned' -and (Get-ExecutionPolicy -Scope Process) -eq 'RemoteSigned') {
-        $argsText += ' -ExecutionPolicy RemoteSigned'
-      }
-      $argsText += ' -File ' + [char]34 + $env:CLAUDE_GUARD_ADMIN_SCRIPT + [char]34
-      $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $argsText -Verb RunAs -WindowStyle Hidden -PassThru -Wait -ErrorAction Stop
-      exit $p.ExitCode
-    } catch { Write-Output $_.Exception.Message; exit 1223 }"""
-    env = dict(os.environ, CLAUDE_GUARD_ADMIN_SCRIPT=str(ASSETS / script))
-    return run_command([*PS, "-Command", code], env=env)
+def claude_programs():
+    result = run_command([str(MAINTENANCE), "programs"])
+    output = result.stdout.decode("utf-8", errors="replace").strip()
+    programs = output.splitlines()
+    if result.returncode or len(programs) < 2:
+        raise RuntimeError(next((message for key, message in ERRORS.items() if key in output),
+                                output or "无法查找 Claude 和 Code 的程序路径。"))
+    return programs
+
+
+def inspect_firewall():
+    _, port, _ = registered_settings()
+    paths = claude_programs()
+    return run_command(tool("filters", "inspect", *paths, INSTALLED / "ClaudeNetworkProbe.exe", "--strict", "--port", port))
+
+
+def schedule_portable_cleanup():
+    folder = Path(tempfile.mkdtemp(prefix="ClaudeSafeLauncher-uninstall-"))
+    exe = folder / MAINTENANCE.name
+    try:
+        shutil.copyfile(MAINTENANCE, exe)
+        process = subprocess.Popen([str(exe), "cleanup", str(PROGRAM.parent), str(os.getpid())],
+                                   stdin=subprocess.DEVNULL, creationflags=FLAGS)
+        for _ in range(120):
+            if (folder / "cleanup.ready").is_file():
+                return
+            if process.poll() is not None:
+                raise RuntimeError("准备卸载程序文件时出错。")
+            time.sleep(0.1)
+        process.terminate()
+        process.wait()
+        raise RuntimeError("等待卸载程序超过时限。")
+    except (OSError, RuntimeError):
+        exe.unlink(missing_ok=True)
+        if not any(folder.iterdir()):
+            folder.rmdir()
+        raise
 
 
 class Inspection:
     def __init__(self, events, prefs):
         self.events = events
         self.commands = queue.Queue()
-        env = dict(os.environ, CLAUDE_GUARD_SKIP=",".join(k for _, _, k in ROWS if k and not prefs[k]))
-        threading.Thread(target=self.run, args=(env,), daemon=True).start()
+        skipped = [name for _, _, name in ROWS if name and not prefs[name]]
+        threading.Thread(target=self.run, args=(skipped,), daemon=True).start()
 
     def send(self, command):
         self.commands.put(command)
 
-    def run(self, env):
+    def run(self, skipped):
         diagnostics = []
         try:
-            args = [*PS, "-File", str(ASSETS / "ClaudeGuard.ps1"), "-Mode", "StartSession"]
+            if ctypes.windll.shell32.IsUserAnAdmin():
+                raise RuntimeError("请用普通权限打开启动器。")
+            paths = claude_programs()
+            autostart = run_command([str(MAINTENANCE), "autostart"])
+            if autostart.returncode == 0 and autostart.stdout.strip() == b"enabled":
+                self.events.put(("自启", "发现 Claude 自启项，可在设置里打开 Windows 启动应用。"))
+            options = [part for name in skipped for part in ("--skip-check", name)]
+            args = tool("guard", "--desktop", paths[0], "--engines", *paths, *options)
+            env = dict(os.environ, CLAUDE_START_EVENTS="1")
             with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.STDOUT, env=env, creationflags=FLAGS) as worker:
                 for raw in worker.stdout:
                     line = raw.decode("utf-8", errors="replace").strip()
-                    if line == "GUARD_AUTOSTART":
-                        self.events.put(("自启", "发现 Claude 自启项，可在设置里打开 Windows 启动应用。"))
-                    elif line.startswith("GUARD "):
+                    if line.startswith("GUARD "):
                         stage, message = json.loads(line[6:])
                         self.events.put((stage, message))
                         if stage == "PREPARED":
@@ -151,7 +176,7 @@ class Inspection:
             diagnostic = "\n".join(diagnostics)
             error = next((msg for key, msg in ERRORS.items() if key in diagnostic), diagnostic)
             self.events.put(("END", (error or f"检查进程退出，代码 {code}。") if code else ""))
-        except (OSError, ValueError) as exc:
+        except (OSError, RuntimeError, ValueError) as exc:
             self.events.put(("END", f"无法完成检查。{exc}"))
 
 
@@ -166,6 +191,7 @@ class Window:
         self.countdown_id = None
         self.existing_claude = False
         self.operation = False
+        self.cleanup_requested = False
         self.view = "launch"
         self.floater = None
         self.log_view = None
@@ -341,6 +367,8 @@ class Window:
         self.save_btn.pack(side="right")
         ttk.Button(bottom, text="返回检查", command=self.leave_settings).pack(side="right", padx=8)
         ttk.Button(bottom, text="退出", command=self.close).pack(side="left")
+        self.uninstall_btn = ttk.Button(bottom, text="卸载启动器", command=self.uninstall)
+        self.uninstall_btn.pack(side="left", padx=8)
 
     def show(self, view):
         self.view = view
@@ -364,6 +392,7 @@ class Window:
         self.admin_buttons[1].state(["disabled" if blocked or not registered_settings()[0] else "!disabled"])
         self.admin_buttons[2].state(["disabled" if blocked or not exists else "!disabled"])
         self.admin_buttons[0].state(["disabled" if self.operation else "!disabled"])
+        self.uninstall_btn.state(["disabled" if blocked or self.inspection or not PACKAGED else "!disabled"])
 
     def refresh_controls(self):
         starting = self.phase == "committing"
@@ -481,7 +510,7 @@ class Window:
         self.inspection.send("start-cleanup" if self.existing_claude else "start")
         self.refresh_controls()
 
-    def run_operation(self, name, args=None, *, script=None):
+    def run_operation(self, name, action, *, administrator=False):
         if self.operation:
             return
         self.cancel_inspection()
@@ -493,19 +522,22 @@ class Window:
 
         def worker():
             try:
-                result = elevated(script) if script else run_command(args)
+                result = action()
                 output = result.stdout.decode("utf-8", errors="replace").strip()
-                self.events.put(("OP", (name, result.returncode, output, script)))
-            except (OSError, ValueError) as exc:
-                self.events.put(("OP", (name, 1, str(exc), script)))
+                if result.returncode == 0 and self.cleanup_requested:
+                    schedule_portable_cleanup()
+                self.events.put(("OP", (name, result.returncode, output, administrator)))
+            except (OSError, RuntimeError, ValueError) as exc:
+                self.events.put(("OP", (name, 1, str(exc), administrator)))
 
         threading.Thread(target=worker, daemon=True).start()
 
     def change_ip(self):
         if self.live:
             return
-        self.run_operation("固定出口核验", tool("change_ip", "--ip", self.ip.get().strip(), "--port",
-                                                self.port.get().strip(), "--xray-config", self.profile.get().strip()))
+        args = tool("change_ip", "--ip", self.ip.get().strip(), "--port",
+                    self.port.get().strip(), "--xray-config", self.profile.get().strip())
+        self.run_operation("固定出口核验", lambda: run_command(args))
 
     def choose_profile(self):
         path = filedialog.askopenfilename(parent=self.root, title="选择运行中的 v2rayN Xray 配置",
@@ -514,11 +546,10 @@ class Window:
             self.profile.set(path)
 
     def detect_profile(self):
-        self.run_operation("自动查找 Xray 配置",
-                           [*PS, "-File", str(ASSETS / "ClaudeGuard.ps1"), "-Mode", "FindProxy"])
+        self.run_operation("自动查找 Xray 配置", lambda: run_command([str(MAINTENANCE), "find-proxy"]))
 
     def inspect_firewall(self):
-        self.run_operation("核对防火墙规则", [*PS, "-File", str(ASSETS / "ClaudeGuard.ps1"), "-Mode", "Inspect"])
+        self.run_operation("核对防火墙规则", inspect_firewall)
 
     def manage_firewall(self, remove, *, recheck_after=False):
         if self.live or self.operation:
@@ -528,10 +559,21 @@ class Window:
                   if remove else "这将安装或重新登记 Claude 出站规则和配套任务。")
         if messagebox.askyesno(title, detail + "\n\n请先保存工作并从托盘完全退出 Claude。继续后会弹出 Windows 管理员确认。",
                                parent=self.root):
-            script = "Remove-ClaudeFirewall.ps1" if remove else "Install-ClaudeFirewall.ps1"
             if recheck_after:
                 self.pending_check = True
-            self.run_operation(title, script=script)
+            command = "request-remove" if remove else "request-install"
+            self.run_operation(title, lambda: run_command([str(MAINTENANCE), command]), administrator=True)
+
+    def uninstall(self):
+        if self.live or self.operation or self.inspection or not PACKAGED:
+            return
+        if messagebox.askyesno("卸载 Claude 安全启动",
+                               "这将撤销此启动器的防火墙规则和计划任务，并删除解压目录内的程序文件。"
+                               "\n\n保留官方 Claude、代理设置、聊天记录，以及启动器的设置和日志。"
+                               "\n\n请先保存工作并从托盘退出 Claude。是否继续？", parent=self.root):
+            self.cleanup_requested = True
+            self.pending_check = False
+            self.run_operation("卸载启动器", lambda: run_command([str(MAINTENANCE), "request-remove"]), administrator=True)
 
     def open_autostart(self):
         try:
@@ -545,22 +587,25 @@ class Window:
         except OSError:
             pass
 
-    def show_operation_result(self, name, code, output, script):
+    def show_operation_result(self, name, code, output, administrator):
         self.operation = False
+        if self.cleanup_requested:
+            self.cleanup_requested = False
+            if code == 0:
+                self.close()
+                return
         if code == 0:
-            message = "已完成。" if script else (output.splitlines() or ["已完成。"])[-1]
+            message = "已完成。" if administrator else (output.splitlines() or ["已完成。"])[-1]
             if name == "核对防火墙规则":
                 message = "已核对 Claude Desktop、Code 和探针的出站规则。"
             elif name == "自动查找 Xray 配置":
                 self.profile.set(message)
                 message = "已找到配置，请核对后点「验证并登记」。"
-        elif script and code == 20:
+        elif administrator and code == 20:
             message = "检测到 Claude Desktop 或 Code 进程仍在运行。保存工作并从托盘退出 Claude 后重试。"
-        elif script and code == 21:
-            message = "Windows PowerShell 当前策略禁止脚本。请用按下载说明创建的启动器快捷方式重试。"
         elif code == 1223:
             message = "未取得 Windows 管理员批准。"
-        elif script:
+        elif administrator and not output:
             message = f"防火墙操作未完成（退出码 {code}）。"
         else:
             message = (output.splitlines() or ["操作未完成。"])[-1]
@@ -676,6 +721,8 @@ class Window:
             self.refresh_live(False)
             if self.pending_check:
                 self.begin_check()
+            if self.view == "settings":
+                self.refresh_settings()
             self.refresh_controls()
             return
         if stage not in ("PREPARED",):

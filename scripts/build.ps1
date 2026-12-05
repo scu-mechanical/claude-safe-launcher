@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([string]$Python = 'python', [string]$Dependencies, [string]$OutputDirectory)
+param([string]$Python = 'python', [string]$Dependencies, [string]$OutputDirectory,
+      [ValidatePattern('^v\d+\.\d+\.\d+-preview$')][string]$Version = 'v0.1.4-preview')
 $ErrorActionPreference = 'Stop'
 $source = Split-Path -Parent $PSScriptRoot
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $source 'dist' }
@@ -9,7 +10,7 @@ $package = Join-Path $OutputDirectory 'ClaudeSafeLauncher'
 $null = New-Item -ItemType Directory -Path $native,$OutputDirectory,$package -Force
 $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (!(Test-Path -LiteralPath $csc)) { throw '.NET Framework x64 C# compiler not installed.' }
-foreach ($name in @('ClaudeNetworkProbe','ProbeDropReader','IncidentAction')) {
+foreach ($name in @('ClaudeNetworkProbe','ProbeDropReader','IncidentAction','LauncherMaintenance')) {
     $inputs = @(Join-Path (Join-Path $source 'native') "$name.cs")
     $options = @('/target:winexe')
     if ($name -eq 'ClaudeNetworkProbe') { $options = @('/target:exe') }
@@ -17,7 +18,11 @@ foreach ($name in @('ClaudeNetworkProbe','ProbeDropReader','IncidentAction')) {
         $inputs += Join-Path (Join-Path $source 'native') 'SessionBroker.cs'
         $options += '/main:IncidentAction'
     }
-    & $csc /nologo /platform:x64 /optimize+ @options "/out:$native\$name.exe" @inputs
+    if ($name -eq 'LauncherMaintenance') {
+        $inputs += @((Join-Path $source 'native\PortableCleanup.cs'), (Join-Path $source 'native\Ipv6Inventory.cs'))
+        $options += @('/reference:Microsoft.CSharp.dll','/reference:System.Web.Extensions.dll')
+    }
+    & $csc /nologo /codepage:65001 /platform:x64 /optimize+ @options "/out:$native\$name.exe" @inputs
     if ($LASTEXITCODE) { throw "Could not compile $name." }
 }
 $hashes = @{}
@@ -27,10 +32,7 @@ Get-ChildItem -LiteralPath $native -Filter '*.exe' | ForEach-Object {
 $manifest = Join-Path $native 'native-hashes.json'
 $hashes | ConvertTo-Json | Set-Content -LiteralPath $manifest -Encoding ASCII
 $dataArgs = @()
-foreach ($name in @('ClaudeGuard.ps1','ClaudePrograms.ps1','Install-ClaudeFirewall.ps1','Install-ProbeEvidence.ps1','Remove-ClaudeFirewall.ps1')) {
-    $dataArgs += @('--add-data', ((Join-Path (Join-Path $source 'app') $name) + ':.'))
-}
-foreach ($name in @('ClaudeNetworkProbe.exe','IncidentAction.exe','ProbeDropReader.exe','native-hashes.json')) {
+foreach ($name in @('ClaudeNetworkProbe.exe','IncidentAction.exe','ProbeDropReader.exe','LauncherMaintenance.exe','native-hashes.json')) {
     $dataArgs += @('--add-data', ((Join-Path $native $name) + ':.'))
 }
 $prefix = @('-m', 'PyInstaller')
@@ -58,7 +60,8 @@ $homeDir = & $Python -I -c 'import sys; print(sys.base_prefix)'
 $pythonLicense = Join-Path $homeDir 'LICENSE.txt'
 if (!(Test-Path -LiteralPath $pythonLicense)) { throw 'Python distribution license is missing.' }
 Copy-Item -LiteralPath $pythonLicense -Destination (Join-Path $notices 'Python.txt') -Force
-$tkVersion = & $Python -I -c 'import tkinter; print(tkinter.Tcl().eval("info patchlevel"))'
+$tkVersion = & $Python -I -c "import tkinter; print(tkinter.Tcl().call('info','patchlevel'))"
+if ($LASTEXITCODE -or $tkVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Could not identify the packaged Tcl version.' }
 $tkLicense = Join-Path $homeDir 'tcl\tk8.6\license.terms'
 if (Test-Path -LiteralPath $tkLicense) { Copy-Item -LiteralPath $tkLicense -Destination (Join-Path $notices 'Tk.txt') -Force }
 $tclTag = 'core-' + ($tkVersion -replace '\.','-')
@@ -74,7 +77,13 @@ foreach ($pattern in @('pyinstaller-*.dist-info','pyinstaller_hooks_contrib-*.di
     if (!$licenses) { throw "No license files found in $($info.Name)." }
     foreach ($item in $licenses) { Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $notices ($info.Name + '-' + $item.Name)) -Force }
 }
-$zip = Join-Path $OutputDirectory 'ClaudeSafeLauncher-Windows-x64-v0.1.3-preview.zip'
+$packagePath = (Resolve-Path -LiteralPath $package).Path
+$uninstallList = @('uninstall-files.txt')
+$uninstallList += Get-ChildItem -LiteralPath $packagePath -Recurse -File |
+    Where-Object Name -ne 'uninstall-files.txt' |
+    ForEach-Object { $_.FullName.Substring($packagePath.Length + 1) }
+$uninstallList | Set-Content -LiteralPath (Join-Path $packagePath 'uninstall-files.txt') -Encoding UTF8
+$zip = Join-Path $OutputDirectory "ClaudeSafeLauncher-Windows-x64-$Version.zip"
 Compress-Archive -LiteralPath $package -DestinationPath $zip -Force
 $checksum = Get-FileHash -LiteralPath $zip -Algorithm SHA256
 '{0}  {1}' -f $checksum.Hash.ToLowerInvariant(),(Split-Path -Leaf $zip) |

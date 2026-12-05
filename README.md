@@ -5,22 +5,20 @@
 ## 下载与首次设置
 
 1. 在 GitHub 的 [Releases](https://github.com/scu-mechanical/claude-safe-launcher/releases) 下载当前发布的 Windows x64 ZIP，完整解压到自己的文件夹。
-2. 打开 **ClaudeSafeLauncher.exe**。首次打开进入设置。输入从服务商确认的固定公网 IPv4 和本地 HTTP 代理端口，默认端口为 `10808`。若 Windows 的脚本策略为 `Restricted`，按下方说明创建快捷方式。
+2. 双击 **ClaudeSafeLauncher.exe**。首次打开进入设置。输入从服务商确认的固定公网 IPv4 和本地 HTTP 代理端口，默认端口为 `10808`。
 3. 点 **自动查找**，或选中正在运行的 v2rayN 中的 `binConfigs/config.json`。点 **验证并登记**。验证通过才会保存。
 4. 保存工作并从托盘退出 Claude。点 **安装 / 修复**，同意 Windows 管理员提示，以安装应用出站保护。
 5. 点 **返回检查**。看到安检通过后，点 **启动 Claude**。
 
-便携包自带运行时。只要保留解压后的完整目录，就可以从同一个入口使用，无需另行安装 Python 或 Git。
+便携包自带运行时。安检和安装保护可以直接从解压后的界面操作。Windows PowerShell 使用 `Restricted` 时也可以从这个入口启动。
 
-### Windows 的脚本策略为 Restricted 时
+### 升级和卸载
 
-下载后，先用 `Get-FileHash -Algorithm SHA256` 对照同一 GitHub Release 的 `SHA256SUMS.txt` 核验 ZIP。对已核验并解压的包，用 `Unblock-File` 解除 `_internal` 内五个 `.ps1` 文件各自的下载标记。
+升级时先退出旧启动器，把新版解压到一个新文件夹，双击新版的 **ClaudeSafeLauncher.exe**。同一 Windows 帐户可以沿用原来的代理登记和启动偏好。看到需要更新防火墙的提示时，先从托盘退出 Claude，再点 **安装 / 修复**。
 
-创建桌面快捷方式，目标设为 `powershell.exe`，参数如下，把路径换成自己的解压位置。通过快捷方式启动后，PowerShell 策略只对这次启动进程和安装进程生效。
+只想暂时移除出站保护时，点 **设置 → 撤销保护**。
 
-```powershell
--NoProfile -ExecutionPolicy RemoteSigned -WindowStyle Hidden -Command "Start-Process -FilePath 'C:\Tools\ClaudeSafeLauncher\ClaudeSafeLauncher.exe'"
-```
+要卸载，先保存工作并从托盘退出 Claude，再点 **设置 → 卸载启动器**，确认 Windows 管理员提示。卸载会撤销本工具的出站规则和计划任务、退出启动器，并清理当前便携包登记的文件。保留官方 Claude、代理设置、聊天数据，以及本工具的设置和日志。重新下载时可以沿用以前的登记。
 
 ## 需要先准备的环境
 

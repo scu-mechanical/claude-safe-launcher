@@ -10,6 +10,7 @@ STATE = Path(os.environ["LOCALAPPDATA"]) / "ClaudeSafeLauncher"
 SYSTEM = Path(os.environ["SystemRoot"]) / "System32"
 PROGRAM = Path(sys.executable)
 WORKER = PROGRAM if PROGRAM.name.casefold() == "guardworker.exe" else PROGRAM.parent / "support" / "GuardWorker.exe"
+MAINTENANCE = (WORKER.parent.parent / "_internal" if PACKAGED else ASSETS.parent / ".build" / "native") / "LauncherMaintenance.exe"
 
 
 def tool(name, *args):

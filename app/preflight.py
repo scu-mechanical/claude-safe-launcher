@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+from runtime import MAINTENANCE
 
 
 HERE = Path(__file__).resolve().parent
@@ -104,15 +105,7 @@ def check_dns(port, expected):
 
 def native_ipv6():
     # Exit 0 means inventory succeeded; empty output or an error is inconclusive.
-    ps = """
-    $ErrorActionPreference = 'Stop'
-    $ips = @(Get-NetIPAddress -AddressFamily IPv6 -PolicyStore ActiveStore |
-        Where-Object { $_.AddressState -in 'Preferred','Deprecated' -and $_.IPAddress -match '^[23][0-9A-Fa-f]{3}:' })
-    $routes = @(Get-NetRoute -AddressFamily IPv6 -PolicyStore ActiveStore |
-        Where-Object { $_.DestinationPrefix -eq '::/0' -and $_.State -ne 'Dead' })
-    if ($ips.Count -or $routes.Count) { 'present' } else { 'absent' }
-    """
-    cmd = [str(SYSTEM / "WindowsPowerShell/v1.0/powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", ps]
+    cmd = [str(MAINTENANCE), "ipv6-inventory"]
     try:
         r = subprocess.run(cmd, capture_output=True, timeout=12, creationflags=subprocess.CREATE_NO_WINDOW)
         if r.returncode == 0 and r.stdout.strip() in (b"present", b"absent"):
