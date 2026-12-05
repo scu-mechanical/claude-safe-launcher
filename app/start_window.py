@@ -103,7 +103,14 @@ def run_command(args, *, env=None):
 
 def elevated(script):
     code = """try {
-      $argsText = '-NoProfile -NonInteractive -File ' + [char]34 + $env:CLAUDE_GUARD_ADMIN_SCRIPT + [char]34
+      if (Get-Process -Name claude,claude-code -ErrorAction SilentlyContinue) { exit 20 }
+      $effectivePolicy = Get-ExecutionPolicy
+      if ($effectivePolicy -eq 'Restricted') { exit 21 }
+      $argsText = '-NoProfile -NonInteractive'
+      if ($effectivePolicy -eq 'RemoteSigned' -and (Get-ExecutionPolicy -Scope Process) -eq 'RemoteSigned') {
+        $argsText += ' -ExecutionPolicy RemoteSigned'
+      }
+      $argsText += ' -File ' + [char]34 + $env:CLAUDE_GUARD_ADMIN_SCRIPT + [char]34
       $p = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -ArgumentList $argsText -Verb RunAs -WindowStyle Hidden -PassThru -Wait -ErrorAction Stop
       exit $p.ExitCode
     } catch { Write-Output $_.Exception.Message; exit 1223 }"""
@@ -154,6 +161,7 @@ class Window:
         self.inspection = None
         self.phase = "idle"
         self.pending_check = False
+        self.repair_needed = False
         self.allow_auto = True
         self.countdown_id = None
         self.existing_claude = False
@@ -362,6 +370,7 @@ class Window:
         self.settings_btn.state(["disabled" if starting else "!disabled"])
         self.exit_btn.state(["disabled" if starting else "!disabled"])
         self.start_btn.state(["!disabled" if self.phase == "ready" and not self.live else "disabled"])
+        self.check_btn.configure(text="更新保护并重检" if self.repair_needed else "重新检查")
         self.check_btn.state(["disabled" if self.inspection or self.operation or self.live else "!disabled"])
         self.cancel_btn.state(["!disabled" if self.countdown_id is not None else "disabled"])
         self.float_btn.configure(text="隐藏悬浮监控" if self.floater else "悬浮监控")
@@ -423,12 +432,16 @@ class Window:
 
     def recheck(self):
         self.allow_auto = False
-        self.begin_check()
+        if self.repair_needed:
+            self.manage_firewall(False, recheck_after=True)
+        else:
+            self.begin_check()
 
     def begin_check(self):
         if self.inspection or self.operation or self.live or self.view != "launch":
             return
         self.pending_check = False
+        self.repair_needed = False
         self.phase = "checking"
         self.session_ip = None
         for stage, _, key in ROWS:
@@ -473,7 +486,8 @@ class Window:
             return
         self.cancel_inspection()
         self.operation = True
-        self.setting_detail.configure(text=name + "进行中…", foreground=MUTED)
+        detail = self.detail if self.view == "launch" else self.setting_detail
+        detail.configure(text=name + "进行中…", foreground=MUTED)
         self.refresh_settings()
         self.refresh_controls()
 
@@ -506,7 +520,7 @@ class Window:
     def inspect_firewall(self):
         self.run_operation("核对防火墙规则", [*PS, "-File", str(ASSETS / "ClaudeGuard.ps1"), "-Mode", "Inspect"])
 
-    def manage_firewall(self, remove):
+    def manage_firewall(self, remove, *, recheck_after=False):
         if self.live or self.operation:
             return
         title = "撤销 Claude 防火墙保护" if remove else "安装 / 修复 Claude 防火墙保护"
@@ -515,6 +529,8 @@ class Window:
         if messagebox.askyesno(title, detail + "\n\n请先保存工作并从托盘完全退出 Claude。继续后会弹出 Windows 管理员确认。",
                                parent=self.root):
             script = "Remove-ClaudeFirewall.ps1" if remove else "Install-ClaudeFirewall.ps1"
+            if recheck_after:
+                self.pending_check = True
             self.run_operation(title, script=script)
 
     def open_autostart(self):
@@ -538,18 +554,25 @@ class Window:
             elif name == "自动查找 Xray 配置":
                 self.profile.set(message)
                 message = "已找到配置，请核对后点「验证并登记」。"
+        elif script and code == 20:
+            message = "检测到 Claude Desktop 或 Code 进程仍在运行。保存工作并从托盘退出 Claude 后重试。"
+        elif script and code == 21:
+            message = "Windows PowerShell 当前策略禁止脚本。请用按下载说明创建的启动器快捷方式重试。"
         elif code == 1223:
             message = "未取得 Windows 管理员批准。"
         elif script:
-            message = f"操作未完成（退出码 {code}）。请确认 Claude 已从托盘退出。"
+            message = f"防火墙操作未完成（退出码 {code}）。"
         else:
             message = (output.splitlines() or ["操作未完成。"])[-1]
         self.log("设置", name + " · " + message)
-        self.setting_detail.configure(text=message, foreground=GOOD if not code else WARN)
+        detail = self.detail if self.view == "launch" else self.setting_detail
+        detail.configure(text=message, foreground=GOOD if not code else WARN)
         self.refresh_settings()
         self.refresh_controls()
         if self.pending_check and not self.inspection and self.view == "launch":
-            self.begin_check()
+            self.pending_check = False
+            if code == 0:
+                self.begin_check()
 
     def open_log(self):
         if self.log_view and self.log_view.winfo_exists():
@@ -686,6 +709,7 @@ class Window:
             self.refresh_controls()
         elif stage.startswith("FAIL"):
             self.phase = "failed"
+            self.repair_needed = stage == "FAIL:规则"
             self.detail.configure(text=message, foreground=BAD)
             label = self.labels.get(stage.partition(":")[2])
             if label:

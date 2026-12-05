@@ -86,7 +86,7 @@ def verify_policy(cfg, paths):
     enrolled = {os.path.normcase(str(Path(p).resolve())) for p in (ROOT/"programs.txt").read_text(encoding="utf-8-sig").splitlines()}
     needed = [*paths, PROBE]
     if any(os.path.normcase(str(Path(p).resolve())) not in enrolled for p in needed):
-        raise RuntimeError("发现未登记的 Claude 程序路径，请在「设置 → 安装 / 修复」中重新登记。")
+        raise RuntimeError("当前 Claude 程序路径尚未登记到防火墙。请更新保护后重新检查。")
     if (ROOT/"incident.lock").exists():
         raise RuntimeError("上次异常触发了 Claude 网络锁定。核对出口后可在「设置 → 安装 / 修复」中解除。")
     result = command(tool("filters", "inspect", *needed, "--strict", "--port", cfg["upstream_port"]))
@@ -572,7 +572,11 @@ def status(state,pid,cfg,reason, *, ip=None, checked=None):
 
 async def run_preflight(g, cfg, paths, skipped):
     port = cfg["upstream_port"]
-    verify_policy(cfg, paths)
+    try:
+        verify_policy(cfg, paths)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        g.report("FAIL:规则", str(exc))
+        return None
     g.report("规则", "已核验持久 IPv4 / IPv6 出站规则")
     ok, reason = await asyncio.to_thread(g.check_exit, cfg, port)
     if not ok:
@@ -603,7 +607,8 @@ async def launch(g,cfg,exe,paths, *, confirm, skipped=()):
             g.report("TRAY","已有安全启动检查或受监控的会话正在运行。")
             return 0
         if not (ROOT/"programs.txt").is_file():
-            raise RuntimeError("尚未安装持久出站规则。请在「设置」中安装防火墙保护。")
+            g.report("FAIL:规则", "尚未安装持久出站规则。请更新保护后重新检查。")
+            return 1
         stun_targets = await run_preflight(g, cfg, paths, skipped)
         if stun_targets is None:
             return 1
